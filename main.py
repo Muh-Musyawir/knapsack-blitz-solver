@@ -244,12 +244,14 @@ def solve(items, W, sumw, sumv):
     if k <= 3000 and cheap >= 8000:
         # Many items that share only a handful of distinct values make the
         # ratios almost tie, which starves the bound; skip the search there.
-        if k <= 200 or len({v for _, v in items}) > 8:
-            budget = cheap // 40
-            if budget < 600:
-                budget = 600
-            elif budget > 30000:
-                budget = 30000
+        # Values clustered near each item's weight do the same, and there the
+        # capacity DP is the cheap exact answer.
+        if (k <= 200 or len({v for _, v in items}) > 8) and not (k > 100 and sumv < 3 * sumw):
+            budget = cheap // 30
+            if budget < 1200:
+                budget = 1200
+            elif budget > 6000:
+                budget = 6000
             r = bnb(items, W, budget)
             if r >= 0:
                 return r
