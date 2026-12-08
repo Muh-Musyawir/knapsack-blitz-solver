@@ -89,6 +89,68 @@ def mitm(items, W):
     return best
 
 
+def bnb(items, W, budget):
+    """Branch and bound with a fractional-knapsack bound.
+
+    Items are ordered by value per weight; the bound at a node is the value of
+    a greedy fractional fill of the items still undecided, so a node is pruned
+    only when no completion of it can beat the best answer found so far. The
+    search is exact whenever it finishes within `budget` nodes; past that it
+    gives up and returns -1 so the caller can fall back to an exact method.
+    """
+    n = len(items)
+    order = sorted(range(n), key=lambda i: items[i][1] / items[i][0], reverse=True)
+    w = [0] * n
+    v = [0] * n
+    for j, i in enumerate(order):
+        w[j] = items[i][0]
+        v[j] = items[i][1]
+    pw = [0] * (n + 1)
+    pv = [0] * (n + 1)
+    sw = 0
+    sv = 0
+    for i in range(n):
+        sw += w[i]
+        sv += v[i]
+        pw[i + 1] = sw
+        pv[i + 1] = sv
+
+    best = 0
+    cap = W
+    for i in range(n):
+        if w[i] <= cap:
+            cap -= w[i]
+            best += v[i]
+
+    stack = [(0, W, 0)]
+    nodes = 0
+    br = bisect_right
+    while stack:
+        i, cap, val = stack.pop()
+        nodes += 1
+        if nodes > budget:
+            return -1
+        if val > best:
+            best = val
+        k = br(pw, pw[i] + cap) - 1
+        if k >= n:
+            b = val + pv[n] - pv[i]
+            if b > best:
+                best = b
+            continue
+        b = val + pv[k] - pv[i]
+        rem = cap - (pw[k] - pw[i])
+        wk = w[k]
+        if b * wk + rem * v[k] <= best * wk:
+            continue
+        if w[i] <= cap:
+            stack.append((i + 1, cap, val))
+            stack.append((i + 1, cap - w[i], val + v[i]))
+        else:
+            stack.append((i + 1, cap, val))
+    return best
+
+
 def prune(items, W):
     """Drop items that can never be chosen.
 
@@ -138,7 +200,17 @@ def solve(items, W, sumw, sumv):
 
     cost_cap = k * W
     cost_val = k * sumv
-    if k <= 30 and (1 << ((k + 1) >> 1)) * 25 < (cost_cap if cost_cap < cost_val else cost_val):
+    cheap = cost_cap if cost_cap < cost_val else cost_val
+    if k <= 3000 and cheap >= 20000:
+        budget = cheap // 50
+        if budget < 600:
+            budget = 600
+        elif budget > 6000:
+            budget = 6000
+        r = bnb(items, W, budget)
+        if r >= 0:
+            return r
+    if k <= 30 and (1 << ((k + 1) >> 1)) * 25 < cheap:
         return mitm(items, W)
     if cost_cap <= cost_val:
         return cap_dp(items, W)
