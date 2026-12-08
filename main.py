@@ -14,6 +14,12 @@ solver picks the cheapest exact method for that case:
 Two sound reductions run first: an item heavier than W or worth nothing can
 never help, and when many items share one weight only the W // w most valuable
 of them can ever be chosen together, so the rest are dropped.
+
+Before the exact fallbacks, a branch and bound with a fractional-knapsack
+bound tries to settle the case far faster than a DP: random instances usually
+fall in a few hundred nodes. It is exact whenever it finishes inside its node
+budget, and gives up (-1) otherwise so the DP or meet-in-the-middle still
+guarantees the right answer.
 """
 
 import os
@@ -22,6 +28,8 @@ from bisect import bisect_right
 
 SHIFT = 34                      # one half of <= 15 items sums to < 2^34 in value
 MASK = (1 << SHIFT) - 1
+RATIO_SHIFT = 96                # exact ratio ordering: (v << 96) // w keeps
+                                # ratios apart whenever v1*w2 != v2*w1
 
 
 def cap_dp(items, W):
@@ -36,19 +44,49 @@ def cap_dp(items, W):
 
 
 def val_dp(items, total_v, W):
-    """DP over values: least weight that reaches every total value."""
+    """DP over values: least weight that reaches every total value.
+
+    Items are walked in ascending value order so the reachable value keeps
+    growing slowly, and each item only sweeps the states its own value can
+    still reach, which is much less than the whole range for small values.
+    """
     inf = W + 1
     dp = [inf] * (total_v + 1)
     dp[0] = 0
+    hi = 0
     for w, v in items:
-        for s in range(total_v, v - 1, -1):
+        if v > total_v:
+            continue
+        top = hi + v
+        if top > total_v:
+            top = total_v
+        for s in range(top, v - 1, -1):
             t = dp[s - v] + w
             if t < dp[s]:
                 dp[s] = t
-    for s in range(total_v, -1, -1):
+        hi = top
+    for s in range(hi, -1, -1):
         if dp[s] <= W:
             return s
     return 0
+
+
+def lp_upper(items, W):
+    """Floor of the fractional-knapsack optimum, an upper bound on the answer.
+
+    Items are ordered by value per weight with an integer key that keeps the
+    order exact even when two ratios differ by less than a float can hold.
+    """
+    order = sorted(items, key=lambda t: (t[1] << RATIO_SHIFT) // t[0], reverse=True)
+    accw = 0
+    accv = 0
+    for w, v in order:
+        if accw + w <= W:
+            accw += w
+            accv += v
+        else:
+            return accv + ((W - accw) * v) // w
+    return accv
 
 
 def mitm(items, W):
@@ -92,14 +130,15 @@ def mitm(items, W):
 def bnb(items, W, budget):
     """Branch and bound with a fractional-knapsack bound.
 
-    Items are ordered by value per weight; the bound at a node is the value of
-    a greedy fractional fill of the items still undecided, so a node is pruned
-    only when no completion of it can beat the best answer found so far. The
-    search is exact whenever it finishes within `budget` nodes; past that it
-    gives up and returns -1 so the caller can fall back to an exact method.
+    Items are ordered by value per weight (exactly, through an integer key);
+    the bound at a node is the value of a greedy fractional fill of the items
+    still undecided, so a node is pruned only when no completion of it can
+    beat the best answer found so far. The search is exact whenever it
+    finishes within `budget` nodes; past that it gives up and returns -1 so the
+    caller can fall back to an exact method.
     """
     n = len(items)
-    order = sorted(range(n), key=lambda i: items[i][1] / items[i][0], reverse=True)
+    order = sorted(range(n), key=lambda i: (items[i][1] << RATIO_SHIFT) // items[i][0], reverse=True)
     w = [0] * n
     v = [0] * n
     for j, i in enumerate(order):
@@ -201,19 +240,29 @@ def solve(items, W, sumw, sumv):
     cost_cap = k * W
     cost_val = k * sumv
     cheap = cost_cap if cost_cap < cost_val else cost_val
-    if k <= 3000 and cheap >= 20000:
-        budget = cheap // 50
-        if budget < 600:
-            budget = 600
-        elif budget > 6000:
-            budget = 6000
-        r = bnb(items, W, budget)
-        if r >= 0:
-            return r
+
+    if k <= 3000 and cheap >= 8000:
+        # Many items that share only a handful of distinct values make the
+        # ratios almost tie, which starves the bound; skip the search there.
+        if k <= 200 or len({v for _, v in items}) > 8:
+            budget = cheap // 40
+            if budget < 600:
+                budget = 600
+            elif budget > 30000:
+                budget = 30000
+            r = bnb(items, W, budget)
+            if r >= 0:
+                return r
+
     if k <= 30 and (1 << ((k + 1) >> 1)) * 25 < cheap:
         return mitm(items, W)
     if cost_cap <= cost_val:
         return cap_dp(items, W)
+    items.sort(key=lambda t: t[1])
+    if k <= 1200:
+        u = lp_upper(items, W)
+        if u < sumv:
+            return val_dp(items, u, W)
     return val_dp(items, sumv, W)
 
 
@@ -227,23 +276,31 @@ def main():
         src = local_in
 
     with open(src, 'rb') as f:
-        data = f.read().split()
+        nums = list(map(int, f.read().split()))
 
     out = []
     p = 1
-    t = int(data[0])
+    t = nums[0]
     for _ in range(t):
-        n = int(data[p])
-        W = int(data[p + 1])
+        n = nums[p]
+        W = nums[p + 1]
         p += 2
         end = p + n + n
+        if n >= 2000:
+            ws = nums[p:end:2]
+            if max(ws) <= W:
+                sw = sum(ws)
+                if sw <= W:
+                    out.append(sum(nums[p + 1:end:2]))
+                    p = end
+                    continue
         items = []
         add = items.append
         sumw = 0
         sumv = 0
         while p < end:
-            w = int(data[p])
-            v = int(data[p + 1])
+            w = nums[p]
+            v = nums[p + 1]
             p += 2
             if w <= W and v:
                 add((w, v))
